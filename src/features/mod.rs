@@ -3,7 +3,6 @@
 //! 加新功能只需两步：新建 `features/<name>.rs` 并在这里的 [`FEATURES`] 追加一行。
 //! `lib.rs` 与 [`crate::registry`] 都不需要改动。
 
-pub mod deepseek_search;
 pub mod go_usage;
 // `msys2_shell` 是 Windows 专属能力：它依赖 MSYS2 的目录布局（`C:\msys64`）、
 // `taskkill /F /T` 杀进程树与 `.exe` 后缀，在 Linux/macOS 上没有对应物。
@@ -11,7 +10,6 @@ pub mod go_usage;
 // 非 Windows 上不参与编译、不引入 `regex` 依赖、不跑那 89 个 Windows 路径语义的测试。
 #[cfg(windows)]
 pub mod msys2_shell;
-pub mod notify;
 pub mod provider;
 
 /// 一个可注册的插件能力。
@@ -37,16 +35,8 @@ pub static FEATURES: &[Feature] = &[
         register: msys2_shell::register,
     },
     Feature {
-        name: "deepseek-search",
-        register: deepseek_search::register,
-    },
-    Feature {
         name: "go-usage",
         register: go_usage::register,
-    },
-    Feature {
-        name: "notify",
-        register: notify::register,
     },
 ];
 

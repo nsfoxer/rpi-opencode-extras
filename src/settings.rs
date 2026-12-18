@@ -4,9 +4,8 @@
 //! {
 //!   "opencodeExtras": {
 //!     "provider": true,
-//!     "deepseekSearch": true,
+//!     "catalog": true,
 //!     "goUsage": true,
-//!     "notify": true,
 //!     "msys2Bash": { "enabled": true, "msys2Root": "C:\\msys64" }
 //!   }
 //! }
@@ -40,18 +39,18 @@ pub const LEGACY_MSYS2_KEY: &str = "msys2Bash";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FeatureToggles {
     pub provider: bool,
-    pub deepseek_search: bool,
+    /// 是否在注册期拉取 opencode 模型目录并 declare（`opencodeExtras.catalog`）。
+    /// `provider` 为 `false` 时该项也不生效（见 `features::provider::catalog::enabled`）。
+    pub catalog: bool,
     pub go_usage: bool,
-    pub notify: bool,
 }
 
 impl Default for FeatureToggles {
     fn default() -> Self {
         Self {
             provider: true,
-            deepseek_search: true,
+            catalog: true,
             go_usage: true,
-            notify: true,
         }
     }
 }
@@ -73,9 +72,8 @@ impl FeatureToggles {
             return toggles;
         };
         toggles.provider = read_bool(object, "provider", toggles.provider);
-        toggles.deepseek_search = read_bool(object, "deepseekSearch", toggles.deepseek_search);
+        toggles.catalog = read_bool(object, "catalog", toggles.catalog);
         toggles.go_usage = read_bool(object, "goUsage", toggles.go_usage);
-        toggles.notify = read_bool(object, "notify", toggles.notify);
         toggles
     }
 }
@@ -198,26 +196,40 @@ mod tests {
         let root = json!({
             "opencodeExtras": {
                 "provider": false,
-                "deepseekSearch": false,
-                "goUsage": false,
-                "notify": false
+                "catalog": false,
+                "goUsage": false
             }
         });
         let toggles = FeatureToggles::from_root(Some(&root));
         assert!(!toggles.provider);
-        assert!(!toggles.deepseek_search);
+        assert!(!toggles.catalog);
         assert!(!toggles.go_usage);
-        assert!(!toggles.notify);
     }
 
     #[test]
     fn partial_config_leaves_other_features_on() {
-        let root = json!({"opencodeExtras": {"notify": false}});
+        let root = json!({"opencodeExtras": {"goUsage": false}});
         let toggles = FeatureToggles::from_root(Some(&root));
-        assert!(!toggles.notify);
+        assert!(!toggles.go_usage);
         assert!(toggles.provider);
-        assert!(toggles.deepseek_search);
+        assert!(toggles.catalog);
+    }
+
+    #[test]
+    fn catalog_defaults_on_and_can_be_disabled_alone() {
+        // 缺省：catalog 开启。
+        assert!(FeatureToggles::default().catalog);
+        assert!(FeatureToggles::from_root(None).catalog);
+        assert!(FeatureToggles::from_root(Some(&json!({"opencodeExtras": {}}))).catalog);
+        // 只关 catalog：其余开关保持默认。
+        let root = json!({"opencodeExtras": {"catalog": false}});
+        let toggles = FeatureToggles::from_root(Some(&root));
+        assert!(!toggles.catalog);
+        assert!(toggles.provider);
         assert!(toggles.go_usage);
+        // 显式 null 等同于缺省。
+        let null_root = json!({"opencodeExtras": {"catalog": null}});
+        assert!(FeatureToggles::from_root(Some(&null_root)).catalog);
     }
 
     #[test]
@@ -225,12 +237,14 @@ mod tests {
         let root = json!({
             "opencodeExtras": {
                 "provider": "off",
-                "notify": 0
+                "catalog": "false",
+                "goUsage": 0
             }
         });
         let toggles = FeatureToggles::from_root(Some(&root));
         assert!(toggles.provider);
-        assert!(toggles.notify);
+        assert!(toggles.catalog);
+        assert!(toggles.go_usage);
     }
 
     #[test]

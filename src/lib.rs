@@ -3,8 +3,8 @@
 //!
 //! 只产出一个 cdylib、只调用一次 [`rpi_plugin_sdk::export_plugin!`]。本文件只做入口
 //! 装配，具体职责分散在：
-//! - [`features`]：可插拔能力列表（provider / msys2-bash / deepseek-search /
-//!   go-usage / notify），每个能力一个模块。
+//! - [`features`]：可插拔能力列表（provider / msys2-bash / go-usage），
+//!   每个能力一个模块。
 //! - [`registry`]：按 [`features::FEATURES`] 顺序执行注册，失败即中止。
 //! - [`settings`]：`settings.json` 的 `opencodeExtras` 开关（缺省全开）。
 //! - [`config`]：定位 agent 目录、解析 `models.json`、按 URL 筛选 provider（共享核心）。

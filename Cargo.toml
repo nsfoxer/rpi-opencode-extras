@@ -2,7 +2,7 @@
 name = "rpi-opencode-extras"
 version = "0.1.0"
 edition = "2021"
-description = "rpi 扩展：opencode.ai 请求头注入、MSYS2 bash 后端、DeepSeek 检索、Go 套餐用量页脚与桌面通知"
+description = "rpi 扩展：opencode.ai 请求头注入、MSYS2 bash 后端、Go 套餐用量页脚"
 license = "MIT"
 repository = "https://github.com/nsfoxer/rpi-opencode-extras"
 
@@ -26,10 +26,8 @@ rpi-ai = "=0.22.1"
 serde_json = "1"
 async-trait = "0.1"
 url = "2"
-# deepseek-search feature 用：HTTP 请求（rustls，不引入 OpenSSL）
+# go-usage 用量页脚 / provider 实时模型目录用：HTTP 请求（rustls，不引入 OpenSSL）
 ureq = { version = "2", features = ["json", "tls"] }
-# notify feature 用：桌面通知（各平台后端由 notify-rust 自行选择）
-notify-rust = "4"
 
 # msys2-bash 是 Windows 专属能力（编译期整体排除），其依赖也只在该平台引入：
 # - windows-sys：沙箱检测，读取当前进程令牌的完整性级别
@@ -43,3 +41,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 regex = "1"
+
+# 仅单测用：构造与宿主同形状的 `deny_unknown_fields` manifest 镜像，验证
+# `api.declare` 的 JSON 能被宿主解析（`serde` 已在 Cargo.lock 中，不新增 crate，
+# 也不进入发布产物）。
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }

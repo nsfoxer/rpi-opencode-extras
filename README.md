@@ -1,22 +1,20 @@
 # rpi-opencode-extras
 
-rpi 原生 Rust `cdylib` 插件，包含五个互相独立的能力：
+rpi 原生 Rust `cdylib` 插件，包含三个互相独立的能力：
 
 | 能力 | 作用 | 开关（`opencodeExtras.*`） | 默认 |
 | --- | --- | --- | --- |
-| **`provider`** | 给所有 baseUrl 指向 `opencode.ai` 的 provider 自动注入请求头 | `provider` | **开** |
+| **`provider`** | 给所有 baseUrl 指向 `opencode.ai` 的 provider 自动注入请求头，并在注册期声明实时模型目录 | `provider`（模型目录另受 `catalog` 控制） | **开** |
 | **`msys2-bash`** | 把 `bash` 工具切换到 MSYS2 (MINGW64) 执行，并提供 3 个命令管理工具 | `bash.enabled`（段存在才启用；仅 Windows） | 关 |
-| **`deepseek-search`** | 提供 `deepseek_search` 工具：调 DeepSeek Search API 检索网页 | `deepseekSearch` | **开** |
 | **`go-usage`** | 在 TUI 页脚显示 opencode.ai Go 套餐用量（含月度到期倒计时） | `goUsage` | **开** |
-| **`notify`** | agent 跑完或等待用户回答时发桌面通知 | `notify` | **开** |
 
 - 宿主：rpi `0.22.1+`（插件 ABI `4`；已在 rpi `0.24.0` Linux x86_64 上验证）
 - 产物：**单个** `librpi_opencode_extras.so` / `rpi_opencode_extras.dll` / `librpi_opencode_extras.dylib`，
   单个 `export_plugin!` 入口
 - 平台：Windows x64、Linux x64（glibc）、macOS（Intel / Apple Silicon）
-- 依赖：`rpi-plugin-sdk = 0.22.1`（`provider` feature）、`rpi-ai = 0.22.1`、`serde_json`、`serde`、`regex`、`async-trait`、`url`、`ureq`（rustls）、`notify-rust`（桌面通知）
+- 依赖：`rpi-plugin-sdk = 0.22.1`（`provider` feature）、`rpi-ai = 0.22.1`、`serde_json`、`serde`、`regex`、`async-trait`、`url`、`ureq`（rustls）
 - 不引入 `tokio` / `reqwest`（异步运行时与 provider HTTP 客户端都由宿主提供；
-  `ureq` 仅供 `deepseek-search` 的同步网络调用，`notify-rust` 只在通知线程里使用）
+  `ureq` 仅用于 `go-usage` 的同步用量拉取与 `provider` 的模型目录拉取）
 
 ## 配置开关
 
@@ -30,9 +28,8 @@ rpi 原生 Rust `cdylib` 插件，包含五个互相独立的能力：
 
   "opencodeExtras": {
     "provider": true,
-    "deepseekSearch": true,
+    "catalog": true,
     "goUsage": true,
-    "notify": true,
     "bash": {
       "enabled": true,
       "kind": "msys2",
@@ -51,7 +48,8 @@ rpi 原生 Rust `cdylib` 插件，包含五个互相独立的能力：
 - 历史兼容：`bash` 段曾叫 `msys2Bash`，`root` 曾叫 `msys2Root`，`path` 曾叫 `shell`；
   新键优先，旧键仍可读。
 - 关闭 `provider` 会影响 opencode.ai：缺少 `x-opencode-session` 时端点返回
-  `400 MissingSessionID`，因此 opencode-go 将不可用。
+  `400 MissingSessionID`，因此 opencode-go 将不可用；同时 `catalog` 也不生效。
+- `catalog=false` 只关闭实时模型目录（不发请求、不 declare），header 注入照常。
 
 ---
 
@@ -64,7 +62,8 @@ rpi 原生 Rust `cdylib` 插件，包含五个互相独立的能力：
 只能写死一个固定值，无法跟随真实会话。
 
 **做法**：插件按 baseUrl 找到所有指向 opencode.ai 的 provider，在**每次请求**上注入
-真实的宿主 session id。
+真实的宿主 session id；并在注册实现成功后声明一份实时模型目录（见下文
+「实时模型目录（catalog）」）。
 
 | header | 值 |
 | --- | --- |
@@ -84,7 +83,8 @@ rpi 原生 Rust `cdylib` 插件，包含五个互相独立的能力：
 
 ### 它不改什么
 
-- **不 declare 模型目录**：`--list-models` 的内容完全来自你的 `models.json`，插件不会覆盖或补充模型
+- **不写 `models.json`**：插件只在内存里读取它；模型目录通过宿主 `declare` 传入，
+  同 `(provider, api, id)` 的定义仍以你的 `models.json` 为准（见下文「实时模型目录（catalog）」）
 - **不新增工具**：只包装已有 provider 的请求路径
 - **不碰其他 provider**：DeepSeek 等非 opencode.ai 的端点原样透传
 
@@ -105,6 +105,82 @@ rpi 原生 Rust `cdylib` 插件，包含五个互相独立的能力：
 > 恢复 / `-c` 继续 都会传），插件回落到 `rpi-<pid>`。这个值**每次进程启动都会变**，
 > 不具备跨进程稳定性。它只用于“无会话上下文”的退化场景（如离线诊断），
 > 此时本来也不需要会话亲和性。
+
+### 实时模型目录（catalog）
+
+**解决的问题**：`opencode-go` 的模型列表会随套餐/账号变化，手写 `models.json` 很快就过期。
+插件在**注册期**（`provider` 的注册实现成功之后）向 opencode 的模型列表 API 拉一份目录，
+转换成完整的 rpi 模型（含上下文窗口、最大输出、reasoning、图片输入、价格），再通过
+`api.declare` 声明给宿主。`rpi --list-models` 与 `/model` 直接能看到当前可用模型。
+
+**开关**：`opencodeExtras.catalog`（bool，缺省 `true`）。显式 `false` 时**不发任何网络请求、
+不 declare**；`provider=false` 时 catalog 同样不生效。字段类型不对按通用规则回落 `true`
+并打 warning。宿主没有 `api.declare` 槽位（旧宿主）时同样跳过，不发请求。
+
+| provider 的 `baseUrl` | 使用的端点 | 过滤 |
+| --- | --- | --- |
+| 路径含 `/go/`（如 `https://opencode.ai/inference/go/openai/v1`） | `GET https://opencode.ai/inference/go/v1/models` | 只保留 `type == "chat"` |
+| 其他 `opencode.ai` 地址 | `GET https://opencode.ai/inference/v1/models` | 只保留 `type == "chat"`，并剔除全零价格（免费）模型 |
+
+- **非 chat 不声明**：`decision` / `embedding` / `image` / `video` / `realtime` / `speech` /
+  `transcription` 等一律跳过。
+- **免费模型**：opencode 文档规定免费模型只允许 OpenCode 客户端调用，因此 Console 列表里
+  输入/输出价格都为 0 的 chat 模型会被剔除（Go 列表不剔除；缺价格按 0 处理）。
+- **模型字段映射**：`id`、`name`（缺失回落 `id`）、`api = "openai-completions"`、
+  `provider = models.json 里的 provider key`、`baseUrl = models.json 里的 baseUrl`、
+  `contextWindow = limit.context`、`maxTokens = limit.output`、
+  `reasoning = capabilities.reasoning.supported`、
+  `input`（含 `image/*` 模态时为 `["text","image"]`，否则 `["text"]`）、
+  `cost = {input, output, cacheRead, cacheWrite}`（缺失按 0，`costConfigured = true`）。
+  结果按 `id` 升序排列；过滤后为空则不声明。
+- **不映射**：`cost.tiers`、`cost.multipliers`、`thinkingLevelMap`、`compat`。
+
+**凭据**：`models.json` 里该 provider 有 `apiKey` 就带 `Authorization: Bearer <key>`
+（接口只返回该 key 工作区可用的子集）；没有就匿名请求公开列表（不带 `Authorization` 头）。
+key 只发往 opencode.ai，**不写日志、不写缓存、不进 manifest**。
+
+**超时与缓存**：
+
+| 项 | 值 |
+| --- | --- |
+| 单次请求总超时 | 1.8s（DNS/连接/读取，注册期同步执行；慢 DNS 可能略超） |
+| 缓存文件 | `<agent_dir>/.cache/opencode-catalog.json`（即 `~/.rpi/agent/.cache/`，可用 `RPI_CODING_AGENT_DIR` 重定位） |
+| 缓存内容 | 按端点 URL 分键：`{"version":1,"endpoints":{"<url>":{"fetchedAt":<unix 秒>,"models":[<接口原始条目>...]}}}`；**只存列表 JSON，不存 key** |
+| 写入方式 | 先写 `.tmp` 再 rename 的原子写；写失败只打一行 warning，不影响本次声明 |
+| 读取失败/损坏 | 当作无缓存（下次成功拉取时重建） |
+| TTL | 不设硬 TTL：陈旧但可用的列表优于没有；命中时日志里带缓存年龄（`N s old`） |
+
+**降级顺序**（任何一步失败都**不会**让插件注册失败，其它 feature 照常工作）：
+
+1. 请求成功且解析出可用 chat 模型 → 用实时列表声明，并尽力更新缓存；
+2. 超时 / 断网 / 非 200 / 非法 JSON / 缺 `data` 数组 → 回落磁盘缓存（同端点键）；
+3. 缓存也没有（或缓存里过滤后为空）→ **不声明**，只打印一行
+   `rpi-opencode-extras: opencode catalog: <原因>`；`api.declare` 返回非 0 也只打印 warning。
+
+日志行统一前缀 `rpi-opencode-extras: opencode catalog: `，单行，不含 key。成功/回落时形如：
+
+```
+rpi-opencode-extras: opencode catalog: declared 13 models for `opencode-go` from https://opencode.ai/inference/go/v1/models
+rpi-opencode-extras: opencode catalog: https://opencode.ai/inference/go/v1/models fetch failed (HTTP 401); using cache for `opencode-go` (7s old, 13 models)
+```
+
+**与 `models.json` 的覆盖关系**：宿主规则不变——`models.json` 里同 `(provider, api, id)`
+的条目覆盖插件声明，其余模型来自声明。例如 `models.json` 里手写的
+`deepseek-v4.1-flash`（`cost` 0.3/1.2、名称 `DeepSeek V4.1 Flash (Go)`）优先于线上声明
+（0.15/0.6）；`glm-5.3` / `kimi-k3` 若不在该账号的线上列表里，则仅来自 `models.json`。
+所以可以只保留需要定制的模型，其余交给 catalog 自动补齐。
+
+**刷新时机**：注册期快照，不做运行时刷新/后台轮询。更新模型目录要 `/reload` 或重启 `rpi`
+（届时会重新拉取并更新缓存）。
+
+**已知限制**：
+
+- 注册期同步请求：离线机器每个 opencode.ai provider 最坏多等一次超时（1.8s）；有缓存时失败立即回落。
+- 不带 key 时匿名列表是公开全集，带 key 时以该账号工作区的子集为准
+  （例如 Go 匿名 30 个 chat 模型，带 key 的账号可能只有 13 个）。
+- 只处理 opencode.ai 域名下的 provider：`baseUrl` 路径含 `/go/` 走 Go 列表，其他 opencode.ai
+  地址走 Console 公开列表（非 opencode.ai 地址在 provider 发现阶段就被跳过，不参与 catalog）。
+- 不映射 `cost.tiers` / `cost.multipliers` / `thinkingLevelMap` / `compat`，只取基础价与 reasoning 布尔。
 
 ## 2. msys2-bash：MSYS2 命令执行（可选）
 
@@ -193,47 +269,7 @@ MSYS2 的 login shell（`bash -lc`）每次都 source `/etc/profile`（locale、
 `root|msystem|path|envFrom`；任一字段变化即视为失效并重新捕获。
 读写失败一律降级为"无缓存"，绝不阻塞插件加载。删掉该文件即可强制下次重新捕获。
 
-## 3. deepseek-search：网页检索工具
-
-**解决的问题**：模型需要即时网页信息（最新版本号、文档链接、新闻）时，从训练数据里
-回答容易过时或编造 URL。本能力提供一个真实联网的检索工具。
-
-合并自独立的 `rpi-deepseek-search` 项目，改为本插件的 feature 模块。
-
-### 工具
-
-| 工具 | 用途 | 参数 |
-| --- | --- | --- |
-| `deepseek_search` | 调 DeepSeek Search API 返回排序后的网页结果 | `query`（必填）、`count`、`need_content` |
-
-参数说明：
-
-| 参数 | 类型 | 默认 | 说明 |
-| --- | --- | --- | --- |
-| `query` | string | — | 搜索词，trim 后 1-128 字符（按字符计，不按字节） |
-| `count` | integer | `5` | 返回条数，夹紧 1-50；非整数回落默认值 |
-| `need_content` | boolean | `false` | 是否请求页面正文；非布尔当 false |
-
-### 凭据
-
-按顺序查找，找到即用：
-
-1. 环境变量 `DEEPSEEK_API_KEY`（空白值视为未设置）
-2. `~/.rpi/agent/models.json` 里 `baseUrl` 含 `api.deepseek.com` 的 provider 的 `apiKey`
-
-两者都没有时工具返回 `{"error":"missing DeepSeek API key"}`。
-**错误文本与日志里不会出现任何 key 内容**。
-
-### 行为
-
-- 网络调用在**独立工作线程**内：`execute` / `poll` / `cancel` / `destroy` 都不阻塞宿主
-- 单次请求超时 20s；`429` 与 `5xx` 最多重试 1 次；`cancel` 后不再发起新请求
-- 响应体读取上限 4 MiB，防止异常响应打爆插件内存
-- 结果每行一条：`标题 / URL / 日期 / authority / summary`，缺失字段用 `-` 占位，
-  summary 超过 400 字符截断（按字符边界，不会切坏 UTF-8）
-- `cancel` 优先于迟到结果：取消后即使请求成功也不回传成功
-
-## 4. go-usage：opencode-go 套餐用量（TUI 页脚）
+## 3. go-usage：opencode-go 套餐用量（TUI 页脚）
 
 **解决的问题**：opencode.ai 的 Go 套餐有 5 小时 / 周 / 月三档限额，用完会直接报错中断。
 这个能力把当前用量常驻在 TUI 页脚，跑一轮就能看到消耗，不用再去网页控制台查。
@@ -294,42 +330,6 @@ GET https://opencode.ai/inference/go/v1/usage    Authorization: Bearer <key>
 
 `zen/go/v1/usage` 是旧别名（返回同一份数据），作为兜底自动尝试。
 `401` 是凭据问题，换端点也不会好，直接放弃不再重试。
-
----
-
-## 5. notify：完成/等待桌面通知
-
-**零配置即可用**，默认开启；需要关闭时在 `settings.json` 写
-`"opencodeExtras": { "notify": false }`（不订阅事件、不起通知线程）。
-
-| 触发 | 通知 |
-| --- | --- |
-| run 正常结束（`agent_settled`）且耗时 ≥ 5 秒 | 「rpi · 已完成」，正文 `项目 · 12.3s` |
-| run 因错误结束 | 「rpi · 运行结束（出错）」 |
-| `ask_user` 工具开始（run 进行中） | 「rpi · 等待你回答」，正文是问题原文（截断 120 字） |
-| 选择器/对话框打开（run 进行中） | 「rpi · 等待你回答」；与 `ask_user` 3 秒内去重 |
-| 对话框关闭 / run 开始 | 自动关闭上一条等待通知 |
-| 用户主动中止（`aborted`） | 不提示 |
-
-### 失败时怎么处理
-
-**不做事前探测**。通知是尽力而为的能力，直接发，失败就整体禁用：
-
-- 本机 TUI、从桌面终端启动的 `rpi --server` → 正常通知
-- systemd/无桌面启动的服务端、纯 SSH 远端 → 不发通知，**不打印任何错误**，也不回退到 BEL/OSC
-- 第一次失败后本进程内不再尝试
-
-之所以不输出提示，是因为宿主没有给插件提供日志通道（`PluginDiagnostics` 在生产路径
-是 `NullDiagnostics`，`log` crate 也没有安装 logger），插件只能直接写 stderr；
-而一个可选能力的失败不应占用用户终端。
-
-### 实现约束
-
-- 事件回调只做内存读写 + 入队，`Notify` 调用全部在 `rpi-notify` 工作线程执行，不阻塞宿主事件分发
-- Linux/BSD 用 `NotificationHandle::close()` 替换同类通知，不会堆叠；
-  Windows 与 macOS 后端没有 `close()`，只能靠后端自身行为
-- macOS 的 handle 一丢弃就发送且不可撤回，因此该平台不保留 handle（详见「六、已知限制」）
-- 插件关闭时通过 lifecycle 钩子等待工作线程退出，避免 DLL 卸载后仍在执行
 
 ---
 
@@ -394,8 +394,8 @@ rm rpi_opencode_extras.dll.old     # 下次重启后删也可以
 RPI_STARTUP_DIAGNOSTICS=1 rpi --verbose -p "1" 2>&1 | grep 'extensions: loaded'
 ```
 
-看工具数变化即可：未启用 `msys2-bash` 时插件贡献 1 个工具（`deepseek_search`），
-启用后为 5 个（`bash` + `get_cmd_result` + `kill_cmd` + `list_cmds` + `deepseek_search`）。
+看工具数变化即可：未启用 `msys2-bash` 时插件不贡献工具（`provider` 与 `go-usage`
+都不注册工具），启用后贡献 4 个（`bash` + `get_cmd_result` + `kill_cmd` + `list_cmds`）。
 
 ## 卸载
 
@@ -428,7 +428,7 @@ rm ~/.rpi/agent/extensions/rpi_opencode_extras.dll    # 手动放置的
 
 ```bash
 rpi --model opencode-go/deepseek-v4.1-flash -p "只回复 GO-OK"
-rpi --list-models       # opencode-go 的模型应仍然可见
+rpi --list-models       # opencode-go 下可见 models.json 模型 + 实时目录声明的模型
 ```
 
 > header 缺失时 opencode.ai 返回 `400 MissingSessionID`，因此请求成功即证明注入生效。
@@ -547,7 +547,7 @@ rpi --list-models       # opencode-go 的模型应仍然可见
 
 ```bash
 RPI_STARTUP_DIAGNOSTICS=1 rpi --verbose -p "1" 2>&1 | grep 'extensions: loaded'
-# → loaded 11 plugin(s) (15 tool(s))     ← 工具数从 11 变成 15
+# → extensions: loaded 1 plugin(s) (4 tool(s))   ← 启用前为 0 tool(s)，启用后 4 个
 ```
 
 同时会打印一行诊断：
@@ -631,9 +631,11 @@ rpi -p "用 bash 执行 sleep 40，报告 id" \
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
 | 请求报 `400 MissingSessionID` | provider 未被包装 | 确认 `models.json` 里 baseUrl 就是 `opencode.ai` 或 `*.opencode.ai` |
-| `--list-models` 少了模型 | 插件 declare 了目录 | 本插件不 declare；检查是否有其他插件冲突 |
+| `opencode-go` 只有 `models.json` 里的少数模型，没有实时目录 | `opencodeExtras.catalog` 或 `provider` 被关、宿主没有 `api.declare`、或拉取与缓存都失败 | 看启动输出的 `rpi-opencode-extras: opencode catalog:` 行；确认开关是 `true`，联网成功跑一次（或在断网前生成缓存） |
+| 模型目录不更新 / 改了线上列表没生效 | 注册期快照，不做运行时刷新 | `/reload` 或重启 `rpi` 重新拉取（缓存会同时更新） |
+| `--list-models` 少了某个模型 | 非 chat / Console 免费模型被过滤，或 `api.declare` 被宿主拒绝 | 免费与非 chat 模型本来就不声明（见 provider 章节）；拒绝时会打印 `host rejected declared catalog` warning |
 | `cp` 报 `Device or resource busy` | rpi 正在运行并持有 DLL | 退出 rpi，或按上文改名法替换 |
-| 工具数仍是 11（期望 15） | `settings.json` 里没有 `opencodeExtras.bash` 段、`enabled=false`，或校验失败 | 看启动输出的 `msys2-bash disabled: ...` 那行 |
+| 插件工具数为 0（期望 4） | `settings.json` 里没有 `opencodeExtras.bash` 段、`enabled=false`，或校验失败 | 看启动输出的 `msys2-bash disabled: ...` 那行 |
 | `root is required` / 未启用 | 缺少 `opencodeExtras.bash` 段 | 在全局 `~/.rpi/agent/settings.json` 里加该段 |
 | `root is required` | 段里没写 `root` | 补上，它是唯一必填项 |
 | `root is not a directory` | 路径写错或不存在 | 确认 `C:\msys64` 存在；JSON 里反斜杠要写 `\\` |
@@ -645,10 +647,6 @@ rpi -p "用 bash 执行 sleep 40，报告 id" \
 | fish 变量没继承 | `envFrom` 不是 `fish`，或变量不是 `set -xg` 导出型 | 设 `"envFrom": "fish"`；非导出变量无法继承 |
 | fish 函数/别名不可用 | 这是设计边界 | 命令本体跑在 bash，不会加载 fish 函数 |
 | 改了 settings.json 不生效 | 配置只在插件注册时读一次 | 重启 rpi |
-| `deepseek_search` 报 `missing DeepSeek API key` | 环境变量与 `models.json` 都没有 DeepSeek 凭据 | 设 `DEEPSEEK_API_KEY`，或在 `models.json` 里配一个 `baseUrl` 含 `api.deepseek.com` 的 provider |
-| `deepseek_search` 报 `HTTP 401` | key 无效 | 核对 `DEEPSEEK_API_KEY` / `models.json` 里的 `apiKey` |
-| `deepseek_search` 报 `invalid params:` | 参数不符合契约 | `query` 必填且 1-128 字符；`count` 夹紧 1-50 |
-| 工具数比预期少 1 | `deepseek-search` 未注册（宿主无工具槽位） | 检查启动输出的 `feature \`deepseek-search\` failed` |
 | 命令里中文乱码 | 环境编码不对 | 插件已设 `LANG=C.UTF-8` 并做 UTF-8 lossy 解码；若仍乱码说明命令自身输出非 UTF-8 |
 | 长命令 30 秒就被杀 | 把 `waitSeconds` 当成了总超时 | 调大 `timeout`，不是 `waitSeconds` |
 | 取消后任务不见了 | cancel 杀了进程 | 本插件 cancel 只停等待；若观察到杀进程请报告 |
@@ -675,12 +673,8 @@ src/
       factory.rs     按 model/options 构造 provider（含失败兜底）
       header_provider.rs  每次请求注入 header 的包装层 + 单测
       error_provider.rs   构造错误 → Error 终态的兜底 provider
-    deepseek_search/
-      mod.rs         deepseek-search feature：工具 schema + 提示词 + register(api)
-      params.rs      入参解析与契约校验
-      api_key.rs     凭据解析（DEEPSEEK_API_KEY → models.json）
-      search.rs      HTTP 调用、重试策略、结果解析与格式化
-      worker.rs      工作线程、句柄表、四个生命周期函数
+      catalog.rs     opencode 模型目录：端点分类 / 解析映射 / 缓存 / declare + 单测
+      live_check.rs  联网集成检查（#[ignore]，需显式跑）
     go_usage/
       mod.rs         go-usage feature：订阅事件 + 注册关闭钩子 + TUI 门控
       api_key.rs     从 models.json 取 opencode.ai provider 的 apiKey（不落日志）
@@ -728,18 +722,22 @@ src/
 
 ### 工具数量参考（实测）
 
+用只放本插件的扩展目录隔离测量：
+
+```bash
+RPI_STARTUP_DIAGNOSTICS=1 rpi --offline --local-only --extensions-dir smoke --verbose --list-models
+```
+
 | 情形 | 输出 |
 | --- | --- |
-| 无插件 | `10 plugin(s) (11 tool(s))` |
-| 插件加载、msys2-bash 未配置/无效 | `11 plugin(s) (12 tool(s))` ← 基线 + `deepseek_search` |
-| 插件加载、msys2-bash 启用 | `11 plugin(s) (16 tool(s))` |
+| 无插件（空扩展目录） | 不打印 `extensions: loaded` 行（0 个插件） |
+| 插件加载、msys2-bash 未配置/无效 | `extensions: loaded 1 plugin(s) (0 tool(s))` |
+| 插件加载、msys2-bash 启用 | `extensions: loaded 1 plugin(s) (4 tool(s))` |
 
-`deepseek-search` 默认启用，所以基线比只有 provider 时多 1 个工具。
-msys2-bash 启用时是 **16** 而不是 12+3=15：注册了 4 个工具，其中 `bash` 覆盖同名内置工具，
-但宿主计数时**内置与插件各算一次**（实测），因此从 12 再净增 4。
-
-`go-usage` **不注册任何工具**（只画 UI 组件），因此不影响工具数——
-本机实测（已启用 msys2-bash）仍为 `loaded 10 plugin(s) (15 tool(s))`。
+括号内的工具数是插件注册的工具数。`provider` 与 `go-usage` 都不注册工具
+（`go-usage` 只画 UI 组件），所以只加载插件时为 `0 tool(s)`；
+msys2-bash 启用后注册 4 个工具（`bash` + `get_cmd_result` + `kill_cmd` + `list_cmds`），
+输出变为 `4 tool(s)`。
 
 ### go-usage 的关键实测结论（写代码前必须知道）
 
@@ -790,11 +788,11 @@ pub mod example;
 
 ```bash
 cargo build --release      # 0 warning、0 error，只产出 rpi_opencode_extras.dll
-cargo test                 # 117 个单测：URL 判定 / header 构造 / provider 筛选 /
+cargo test                 # 162 个单测（另 2 个需联网的 #[ignore] 集成检查，共 164 个测试）：
+                           #            URL 判定 / header 构造 / provider 筛选 /
+                           #            模型目录端点分类、解析映射、过滤、缓存与降级 /
                            #            配置校验 / 环境捕获与缓存 / 输出截断 /
-                           #            job 保留 / 工具边界 /
-                           #            deepseek 参数校验 / 凭据解析 / 结果格式化 /
-                           #            句柄生命周期与并发
+                           #            job 保留 / 工具边界 / 句柄生命周期与并发
 ```
 
 运行时校验：
@@ -817,14 +815,16 @@ rpi --model deepseek/deepseek-flash -p "只回复 DS-OK"    # 不经过插件
 - **未知键保留未经上游保证**：本插件把自己的配置放在 `settings.json` 的 `opencodeExtras` 键下，
   依赖 rpi 在重写 `settings.json` 时保留它不认识的键。该结构已在 rpi `0.24.0` 实测可用
   （宿主明确忽略未知字段）；若将来被磨掉，重新加回即可。
-- **不 declare 模型目录**：插件不向宿主声明任何模型，`--list-models` 的内容完全来自
-  `models.json`；这也意味着插件无法自带默认模型。
+- **模型目录是注册期快照**：`catalog` 只在 provider 注册成功后拉取一次（并写磁盘缓存），
+  `/reload` 或重启前不会更新；断网且无缓存时不声明任何模型（`models.json` 里的定义仍可用）。
+  映射只取基础价与 reasoning 布尔，不映射 `cost.tiers` / `cost.multipliers` /
+  `thinkingLevelMap` / `compat`；非 chat 与 Console 免费模型不会声明。
 - **header 注入只看 baseUrl**：若同一 provider 在不同模型上使用不同端点，仍按每次请求的
   `model.base_url` 判断；不读取 provider 名字。
 - **job 状态是进程内状态**：`get_cmd_result` 只能取回**同一个 rpi 进程**内创建的 job。
   每次 `rpi -p` 都是新进程，所以跨命令行调用拿不到上一次的 id（返回 `no such job`）。
   同一会话内多轮调用正常。
-- **飞 Windows 平台不生效**：本 feature 依赖 MSYS2（`taskkill /F /T` 杀进程树、
+- **非 Windows 平台不生效**：本 feature 依赖 MSYS2（`taskkill /F /T` 杀进程树、
   `C:\msys64` 路径布局、`.exe` 后缀），因此在 `register()` 的第一行就做了
   `cfg!(target_os = "windows")` 门禁：非 Windows 下不读配置、不捕获环境、不注册任何
   工具、也不打印诊断（`provider` feature 不受影响）。
@@ -834,24 +834,6 @@ rpi --model deepseek/deepseek-flash -p "只回复 DS-OK"    # 不经过插件
   fish 的函数、`abbr`、别名、以及非导出变量都不会进入 bash 子进程。
 - **`poll` 是同步阻塞的**：宿主工具驱动没有 wake 回调，工具在 `poll` 内最多阻塞
   `waitSeconds`（≤120s）；因此不存在 Pending 分支，长命令会占住该次工具调用。
-
-## 桌面通知（`notify`）的平台差异
-
-通知是尽力而为的能力：**没有环境就不发，且不输出任何提示**。实现不做任何事前探测，
-直接用 `show()` 的 `Result` 驱动“失败即禁用”，一次失败后本进程内不再尝试。
-
-| 平台 | 探测 | 失败能否感知 | 能否撤回已发通知 |
-| --- | --- | --- | --- |
-| Linux / BSD | 不需要（`show()` 真连 D-Bus） | 能（`Err`） | 能（`NotificationHandle::close`） |
-| Windows | 不需要（winrt） | 能（`Err`） | 不能（后端无 `close`） |
-| macOS | 不需要 | **不能**（`show()` 恒返回 `Ok`） | **不能** |
-
-macOS 的 `notify-rust` 默认后端（`NSUserNotificationCenter`）有一个容易踩的语义：
-`show()` 只构造 handle **不发通知**，真正发送发生在 handle 的 `Drop` 里，且错误被丢弃。
-因此本插件在 macOS 上**不保存 handle**（丢弃即发送）：换来“能发”但**完全无法撤回**，
-且两次通知会叠加而不是互相替换。Linux/Windows 则保留 handle 以便替换/关闭。
-
-macOS 也不支持 `urgency`（优先级只是界面细节，不影响发送）。
 
 ## 构建与分发
 

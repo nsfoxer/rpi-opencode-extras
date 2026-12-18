@@ -13,10 +13,15 @@
 //! - [`factory`]：把宿主模型/配置包装成 provider（含构造失败兜底）
 //! - [`header_provider`]：每次请求前注入 header 的包装层
 //! - [`error_provider`]：把构造错误转成正常 `Error` 终态的兜底 provider
+//! - [`catalog`]：注册成功后拉取 opencode 实时模型目录并 `api.declare`（可降级）
+//! - [`live_check`]：联网集成检查（`#[ignore]`，默认不跑）
 
+mod catalog;
 mod error_provider;
 mod factory;
 mod header_provider;
+#[cfg(test)]
+mod live_check;
 
 use crate::error::GoError;
 use rpi_plugin_sdk::PluginApi;
@@ -32,14 +37,21 @@ const API_STYLE: &str = "openai-completions";
 ///
 /// 参数：`api` 为宿主的插件 API 表。
 /// 返回：`0` 表示注册完成（含"没有匹配的 provider，无事可做"）；非 `0` 表示宿主
-/// 注册失败，由 [`crate::registry::register_all`] 上报。
+/// 注册实现失败，由 [`crate::registry::register_all`] 上报。
 ///
-/// 不调用 `rpi_plugin_sdk::provider::register()`：那会 `declare` 一份模型目录，
-/// 可能覆盖 `models.json` 里用户自己维护的模型定义。
+/// 每个 provider 的**实现注册成功之后**，若 `opencodeExtras.catalog` 开启且宿主
+/// 提供 `api.declare`，再向宿主声明一份从 opencode 模型列表拉取的实时目录
+/// （失败/超时只打印一行诊断，不返回非 0；见 [`catalog`]）。
+/// `models.json` 里同 `(provider, api, id)` 的条目仍由宿主规则覆盖插件声明。
+///
+/// 不调用 `rpi_plugin_sdk::provider::register()`：那会在注册实现之前 declare 一份
+/// 固定的模型目录，无法走"实时目录 + 注册后再 declare"的流程。
 pub fn register(api: &PluginApi) -> i32 {
-    // 第一步：`opencodeExtras.provider` 显式关闭时完全不包装任何 provider。
-    // 注意：关闭后 opencode.ai 端点会因缺少 `x-opencode-session` 返回 400。
-    if !crate::settings::toggles().provider {
+    let toggles = crate::settings::toggles();
+
+    // 第一步：`opencodeExtras.provider` 显式关闭时完全不包装任何 provider，
+    // 也不拉取/声明模型目录。关闭后 opencode.ai 端点会因缺少 `x-opencode-session` 返回 400。
+    if !toggles.provider {
         return 0;
     }
 
@@ -55,12 +67,18 @@ pub fn register(api: &PluginApi) -> i32 {
         }
     };
 
-    // 第二步：没有匹配 provider 时什么也不做（工具数、模型目录都不变）。
+    // 第三步：没有匹配 provider 时什么也不做（工具数、模型列表都不变）。
     if specs.is_empty() {
         return 0;
     }
 
-    // 第三步：确认宿主至少有一个可用的注册槽位。
+    // 仅 catalog 开启时才再读一遍 `models.json` 取各 provider 的 apiKey
+    // （`ProviderSpec` 刻意不携带凭据）；读不到时按匿名请求处理，不影响声明。
+    let key_source = catalog::enabled(&toggles)
+        .then(|| crate::config::load_models_json().ok())
+        .flatten();
+
+    // 第四步：确认宿主至少有一个可用的注册槽位。
     if api.register_streaming_provider.is_none() && api.register_provider.is_none() {
         eprintln!(
             "rpi-opencode-extras: {}",
@@ -69,7 +87,8 @@ pub fn register(api: &PluginApi) -> i32 {
         return 0;
     }
 
-    // 第四步：逐个注册。优先流式槽位，缺失时降级为一次性槽位。
+    // 第五步：逐个注册。优先流式槽位，缺失时降级为一次性槽位。
+    // 注册成功的那个 provider 才进入下一步 declare（宿主只采用已注册实现的声明）。
     let free = rpi_plugin_sdk::callbacks::free_string;
     for spec in specs {
         let id = rpi_plugin_sdk::StbStringRef::from_str(&spec.id);
@@ -96,6 +115,15 @@ pub fn register(api: &PluginApi) -> i32 {
                 .describe()
             );
             return rc;
+        }
+
+        // 第六步：注册实现成功后再声明实时模型目录。catalog 关闭时不发任何网络请求；
+        // catalog 内部任何失败（含 declare 返回非 0）都只打印 warning，不中止注册。
+        if catalog::enabled(&toggles) {
+            let api_key = key_source.as_ref().and_then(|models| {
+                crate::features::go_usage::api_key::key_for_provider(models, &spec.id)
+            });
+            catalog::declare(api, &spec, api_key.as_deref());
         }
     }
 
