@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "rpi-opencode-extras",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "extension",
   "description": "opencode.ai 请求头注入、MSYS2 bash 后端、Go 套餐用量页脚",
   "license": "MIT",
