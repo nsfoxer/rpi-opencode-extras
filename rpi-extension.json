@@ -4,6 +4,7 @@
   "version": "0.2.0",
   "type": "extension",
   "description": "opencode.ai 请求头注入、MSYS2 bash 后端、Go 套餐用量页脚",
+  "descriptionEn": "Injects opencode.ai request headers, provides an MSYS2 bash backend, and shows an opencode Go plan usage footer.",
   "license": "MIT",
   "targets": [
     { "target": "x86_64-pc-windows-msvc" },
