@@ -16,11 +16,15 @@
       （`gh release view <tag> --json assets` 可证）
 - [ ] Release 侧清单通过宿主校验：`schema_version=1`、`tag=<name>-v<version>`、
       `source_commit` 为 40 位小写 hex、`sdk.plugin_abi == 4`、`library.path` 为扁平文件名
+- [ ] 根目录收录清单同时有非空的 `description`（中文）与 `descriptionEn`（英文）；
+      缺 `descriptionEn` 时 MCP `preview_repository` 返回 `ready: false`、
+      `missingMetadata: ["descriptionEn"]`
 - [ ] 干净环境安装成功：`rpi install rpi-opencode-extras --github <owner>/<repo> --force`
       随后 `rpi --no-session -p 'echo ok'`，启动诊断里出现该插件
 - [ ] 本机宿主加载冒烟（已通过，见下）
 - [ ] 目录 API 出现该包：`https://rpi.bigfisharc.cn/api/packages?perPage=100` 含
       `name: rpi-opencode-extras`
+- [ ] 目录版本与目标 Release 一致（`api/packages/rpi-opencode-extras` 的 `version` 为 0.2.0）
 
 ## 影响面
 
@@ -45,6 +49,27 @@
 1. GitHub 仓库地址：`nsfoxer/rpi-opencode-extras` 目前 404，origin 指向 Gitee。
 2. 平台矩阵：只发 Windows，还是同时发 Linux x86_64-gnu？
 3. 是否同时发布到 crates.io（决定 `install` 是否可省略 `--github`）。
+
+## 升版重走收录（已上架后）
+
+目录的定时 discovery（`GET /api/meta` 的 `discovery`）只做仓库发现与扫描，
+**不会把已 published 条目刷新到新版本**。已上架包升版本只能重走 MCP 提交：
+
+1. 打新 tag `<name>-v<新版本>`，Release 传齐各平台归档 + 分发清单
+2. 根目录 `rpi-extension.json` 的 `version` 同步（与 Release tag 一致）
+3. `preview_repository(repository, kind)` 看 `ready` / `errors` / `missingMetadata` / `notes`
+4. 把条目名称、版本、双语简介、安装命令与实测结果给用户确认
+5. 用户明确同意后 `submit_repository(repository, kind, previewId)` 进人工审核
+6. 用 `catalog_status(repository)` 复核：只有出现新版本且 `status: published` 才算上架；
+   `submitted: true` 只代表申请已登记
+
+纯元数据修正（后补 `descriptionEn`）不必发新版：只要「根清单 `version` == 目标 Release 的
+`<name>-v<version>`」成立，改清单推到默认分支后重新预检提交即可。
+
+目录 MCP：`https://rpi.bigfisharc.cn/api/agent/mcp`（Streamable HTTP，无鉴权）；
+只有终端时按 `https://rpi.bigfisharc.cn/api/agent` 的三步握手用 curl 调
+（`initialize` → `notifications/initialized` → `tools/call`，每次 POST 只发一条消息），
+结果读 `result.structuredContent`。
 
 ## 本地已验证证据
 
