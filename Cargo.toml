@@ -1,6 +1,6 @@
 [package]
 name = "rpi-opencode-extras"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "rpi 扩展：opencode.ai 请求头注入、MSYS2 bash 后端、Go 套餐用量页脚"
 license = "MIT"
@@ -41,6 +41,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 regex = "1"
+# msys2-bash 输出解码：Windows 中文命令（wevtutil / icacls / driverquery / sc 等）输出 GBK（CP936）
+# 字节，需按行回退 GBK 解码。encoding_rs 纯 Rust、无平台依赖，GBK 表内置于 crate。
+encoding_rs = "0.8"
 
 # 仅单测用：构造与宿主同形状的 `deny_unknown_fields` manifest 镜像，验证
 # `api.declare` 的 JSON 能被宿主解析（`serde` 已在 Cargo.lock 中，不新增 crate，

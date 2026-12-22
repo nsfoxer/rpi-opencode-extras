@@ -11,6 +11,7 @@ rpi 原生 Rust `cdylib` 插件：给指向 opencode.ai 的 provider 注入请�
 - 宿主：rpi `0.22.1+`（插件 ABI `4`）；产物：单个 `rpi_opencode_extras.dll` / `librpi_opencode_extras.so` / `librpi_opencode_extras.dylib`，单个 `export_plugin!` 入口
 - 平台：Windows x64、Linux x64（glibc）、macOS（Intel / Apple Silicon）
 - 不引入 `tokio` / `reqwest`（运行时与 provider HTTP 客户端由宿主提供；`ureq` 仅用于模型目录与用量拉取）
+- **v0.2.1**：`msys2-bash` 命令输出按行自动识别 UTF-8 / GBK（GBK→UTF-8 解码），中文 Windows 命令不再乱码；截断点按 UTF-8/GBK 字符边界对齐
 - **v0.2.0**：新增实时模型目录（`catalog`）；移除 `notify`（桌面通知）与 `deepseek-search`（网页检索）两项能力
 
 ## 安装
@@ -116,6 +117,7 @@ opencode.ai 端点要求 `x-opencode-session`，缺失返回 `400 MissingSession
 | `list_cmds` | 列出运行中 + 最近完成的命令 | 无 |
 
 - `waitSeconds`（本次调用最多阻塞多久，1-120，到点返回 running + id）与 `timeout`（命令总截止，1-1800，到点杀树）不是一回事。
+- 输出解码：按行判断——合法 UTF-8 原样保留，否则按 GBK（CP936）解码，失败再 UTF-8 lossy 兜底；UTF-8 与 GBK 混合输出也能正确解码；截断按字符边界对齐。`bash` 与 `get_cmd_result` 返回的文本走同一逻辑。
 - 模型取消等待只停止阻塞、命令继续跑（可用 `get_cmd_result` 取回）；`kill_cmd` 才杀进程，且幂等。
 - `kind` 选后端：`msys2`（默认，需 `root`，如 `C:\msys64`）、`git-bash`（需 `root`，如 `C:\Program Files\Git`）、`powershell` / `cmd`（无需 `root`）；`path` 可换 shell（如 `pwsh.exe`）。
 - 默认非 login shell（`bash -c`）+ 启动期捕获一次环境变量（`envFrom`：`bash` 默认 / `fish` / `none`；`fish` 只继承 `set -xg` 导出变量，不含 fish 函数/别名），比 `-lc` 每条命令快约 600ms；缓存 `%APPDATA%\rpi\msys2-bash-env.json`。
