@@ -11,6 +11,7 @@ rpi 原生 Rust `cdylib` 插件：给指向 opencode.ai 的 provider 注入请�
 - 宿主：rpi `0.22.1+`（插件 ABI `4`）；产物：单个 `rpi_opencode_extras.dll` / `librpi_opencode_extras.so` / `librpi_opencode_extras.dylib`，单个 `export_plugin!` 入口
 - 平台：Windows x64、Linux x64（glibc）、macOS（Intel / Apple Silicon）
 - 不引入 `tokio` / `reqwest`（运行时与 provider HTTP 客户端由宿主提供；`ureq` 仅用于模型目录与用量拉取）
+- **v0.2.2**：目录缓存移到 `<agent_dir>/cache/opencode-catalog.json`（旧地址 `.cache` 不再使用），并加 1 天 TTL：年龄 < 24h 直接命中缓存、不发网络请求（启动提速）；超时后拉取失败仍回落陈旧缓存
 - **v0.2.1**：`msys2-bash` 命令输出按行自动识别 UTF-8 / GBK（GBK→UTF-8 解码），中文 Windows 命令不再乱码；截断点按 UTF-8/GBK 字符边界对齐
 - **v0.2.0**：新增实时模型目录（`catalog`）；移除 `notify`（桌面通知）与 `deepseek-search`（网页检索）两项能力
 
