@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   checks:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: '0'
@@ -43,7 +43,7 @@ jobs:
   # 冒烟必须加载本提交自己的产物，不能用 `rpi install --github`：那装的是
   # 默认分支或已发布 Release，等于没测这个提交。
   host-smoke:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     permissions:
       contents: read

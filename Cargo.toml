@@ -1,6 +1,6 @@
 [package]
 name = "rpi-opencode-extras"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "rpi 扩展：opencode.ai 请求头注入、MSYS2 bash 后端、Go 套餐用量页脚"
 license = "MIT"

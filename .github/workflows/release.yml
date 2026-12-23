@@ -45,10 +45,13 @@ jobs:
           # 宿主 install.sh 在 glibc 发行版上也默认取 gnu，二者一致。
           # 宿主 release-binaries 的 macOS 矩阵用的就是这两个 runner；
           # 在 arm64 上交叉编 x86_64 依赖完整 SDK，不如直接用 intel runner 可靠。
+          # 注意：aarch64 也改在 macos-15-intel 上交叉编译。macos-latest 的 arm64
+          # runner 近期频繁排队 15 分钟无 runner 被 cancelled（v0.2.1 / v0.2.2 两版
+          # release 因此 publish 被跳过），而 macos-15-intel 在同期稳定成功。
           - os: macos-15-intel
             target: x86_64-apple-darwin
             archive: tar.gz
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             archive: tar.gz
     runs-on: ${{ matrix.os }}
