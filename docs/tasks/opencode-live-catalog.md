@@ -36,11 +36,12 @@
      （opencode 文档：免费模型只允许 OpenCode 客户端调用）。
 4. **凭据**：`models.json` 里该 provider 有 `apiKey` 就带 `Authorization: Bearer`（取工作区可用子集），
    没有就匿名请求公开列表。key 只发往 opencode.ai，不写日志、不写缓存、不进 manifest。
-5. **超时与降级**：单次请求总超时 1.5–2s；失败/超时 → 回落磁盘缓存
-   `<agent_dir>/.cache/opencode-catalog.json`（键为端点 URL，含 `fetchedAt`，原子写）；
+5. **超时与降级**：单次请求总超时 1.5–2s；先看缓存：年龄 < 1 天 → 直接命中缓存、
+   **不发网络请求**（启动提速）；否则拉取，失败/超时 → 回落磁盘缓存
+   `<agent_dir>/cache/opencode-catalog.json`（键为端点 URL，含 `fetchedAt`，原子写）；
    连缓存也没有（或无网络且无缓存）→ 不 declare，只打印一行
    `rpi-opencode-extras: opencode catalog: <原因>`，**绝不中止插件注册**，其它 feature 照常工作。
-   缓存命中不设硬 TTL（陈旧但可用的列表优于没有），日志里带缓存年龄。
+   陈旧缓存仍可用（陈旧但可用的列表优于没有），日志里带缓存年龄。
 6. **模型映射**（`data[]` → 完整 `rpi_ai::Model` JSON）：
    - `id`、`name`（`name` 缺失回落 `id`）
    - `api` = `"openai-completions"`，`provider` = provider id，`baseUrl` = `models.json` 里该 provider 的 baseUrl

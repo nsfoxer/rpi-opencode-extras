@@ -100,7 +100,8 @@ opencode.ai 端点要求 `x-opencode-session`，缺失返回 `400 MissingSession
 - 字段映射：`limit.context` → context、`limit.output` → max-out、`capabilities.reasoning.supported` → thinking、`modalities.input` → input（含 image 为 text+image）、`cost.text.*` → cost（缺失按 0）；按 id 排序；非 chat 不声明；不映射 tiers/multipliers/thinkingLevelMap/compat。
 - 开关 `opencodeExtras.catalog`（默认 `true`）：`false` 时不发请求、不声明；`provider=false` 时同样不生效。
 - 凭据：`models.json` 该 provider 有 `apiKey` 就带 `Bearer`（只返回该工作区可用子集，例如 Go 匿名 30 个 chat、带 key 可能只有 13 个），否则匿名；key 不写日志/缓存/manifest。
-- 超时 1.8s（单次请求总超时，注册期同步执行，慢 DNS 可能略超）；缓存 `<agent_dir>/.cache/opencode-catalog.json`（按端点分键、只存列表 JSON、原子写、无硬 TTL）。
+- 超时 1.8s（单次请求总超时，注册期同步执行，慢 DNS 可能略超）；缓存 `<agent_dir>/cache/opencode-catalog.json`（按端点分键、只存列表 JSON、原子写）。
+- 缓存 TTL 1 天：年龄 < 24h 时直接用缓存、**完全不发网络请求**（启动提速）；超过 24h 才重新拉取；拉取失败仍回落到陈旧缓存。
 - 降级顺序：实时列表 → 磁盘缓存 → 不声明（只打一行 `rpi-opencode-extras: opencode catalog: <原因>`）；任何失败都不中止插件注册。
 - 覆盖：`models.json` 同 `(provider, api, id)` 条目优先于声明（手写的 `cost` / `name` 会生效）。
 - 刷新：注册期快照；线上列表变化要 `/reload` 或重启 `rpi` 才重新拉取。断网且无缓存时只保留 `models.json` 里的模型。

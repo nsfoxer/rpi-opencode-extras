@@ -7,11 +7,13 @@
 //! 约束（与 PRD 一一对应）：
 //! - 只声明 `type == "chat"` 的模型；Console 列表额外剔除全零价格（免费）模型。
 //! - 单次请求总超时 [`REQUEST_TIMEOUT`]；失败/超时/非法响应 → 回落磁盘缓存
-//!   `<agent_dir>/.cache/opencode-catalog.json`（按端点 URL 分键，原子写）；
+//!   `<agent_dir>/cache/opencode-catalog.json`（按端点 URL 分键，原子写）；
 //!   连缓存也没有就不声明，只打印一行 `rpi-opencode-extras: opencode catalog: <原因>`。
 //! - 绝不中止插件注册；凭据（`models.json` 里该 provider 的 `apiKey`）只进请求头，
 //!   不进日志、不进缓存、不进 manifest。
-//! - 缓存不设硬 TTL：陈旧但可用的列表优于没有；命中时日志里带缓存年龄。
+//! - 缓存新鲜度：年龄 < [`CACHE_TTL`]（1 天）时直接命中缓存、**不发网络请求**
+//!   （加快启动）；超过 TTL 才重新拉取；拉取失败时回落到陈旧缓存（陈旧但可用的
+//!   列表优于没有）。日志里始终带缓存年龄。
 //!
 //! 分层：URL 分类、响应解析/过滤/映射、缓存读写、manifest 构造都是纯函数；
 //! HTTP 与时钟通过 [`CatalogRequest`] / [`FetchFn`] 注入，单测全程不联网。
@@ -35,8 +37,12 @@ pub const GO_MODELS_ENDPOINT: &str = "https://opencode.ai/inference/go/v1/models
 /// Console 公开模型列表端点（匿名可读；带 key 时返回该工作区可用子集）。
 pub const CONSOLE_MODELS_ENDPOINT: &str = "https://opencode.ai/inference/v1/models";
 
-/// 缓存文件名（位于 `<agent_dir>/.cache/` 下）。
+/// 缓存文件名（位于 `<agent_dir>/cache/` 下）。
 const CACHE_FILE_NAME: &str = "opencode-catalog.json";
+
+/// 缓存有效期（秒）：年龄小于该值时直接命中缓存、不发网络请求。
+/// 1 天：模型目录变动低频，启动速度优先；过期后拉取失败仍回落到陈旧缓存。
+const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 
 /// 缓存格式版本号（仅用于人工排查与将来演进）。
 const CACHE_VERSION: u64 = 1;
@@ -307,12 +313,20 @@ pub struct CachedList {
     pub models: Vec<Value>,
 }
 
-/// 缓存文件的完整路径：`<agent_dir>/.cache/opencode-catalog.json`。
+/// 判断缓存年龄是否在有效期内。
+///
+/// 参数：`age_secs` 为当前时间与 `fetchedAt` 的差（秒）。
+/// 返回：`age_secs < CACHE_TTL_SECS` 时为 `true`（直接命中缓存、不发网络请求）。
+fn is_fresh(age_secs: u64) -> bool {
+    age_secs < CACHE_TTL_SECS
+}
+
+/// 缓存文件的完整路径：`<agent_dir>/cache/opencode-catalog.json`。
 ///
 /// 参数：`agent_dir` 全局 agent 目录。
 /// 返回：缓存文件路径。
 pub fn cache_file(agent_dir: &Path) -> PathBuf {
-    agent_dir.join(".cache").join(CACHE_FILE_NAME)
+    agent_dir.join("cache").join(CACHE_FILE_NAME)
 }
 
 /// 读取指定端点的缓存。
@@ -479,9 +493,10 @@ pub struct PreparedCatalog {
 ///
 /// 流程：
 /// 1. 按 `baseUrl` 分类端点；
-/// 2. 拉取并解析 `data[]`；成功则映射、写缓存，过滤后为空则不声明；
-/// 3. 拉取/解析失败则回落磁盘缓存（不设 TTL，日志带缓存年龄）；
-/// 4. 缓存也没有 → 返回 `Err`（静默不声明，不影响插件注册）。
+/// 2. 缓存年龄 < [`CACHE_TTL_SECS`] → 直接命中缓存、不发网络请求（启动提速）；
+/// 3. 否则拉取并解析 `data[]`；成功则映射、写缓存，过滤后为空则不声明；
+/// 4. 拉取/解析失败则回落到陈旧磁盘缓存（日志带缓存年龄）；
+/// 5. 缓存也没有 → 返回 `Err`（静默不声明，不影响插件注册）。
 pub fn resolve(request: &CatalogRequest<'_>, fetch: &FetchFn) -> Result<PreparedCatalog, String> {
     // 第一步：分类端点。非 opencode.ai / 无法解析的 baseUrl 不支持。
     let source = endpoint_for(request.base_url)
@@ -489,7 +504,29 @@ pub fn resolve(request: &CatalogRequest<'_>, fetch: &FetchFn) -> Result<Prepared
     let endpoint = source.endpoint();
     let mut logs = Vec::new();
 
-    // 第二步：拉取 + 解析；两类失败共用同一条降级路径。
+    // 第二步：读一次缓存；新鲜（< TTL）且可用时直接声明，完全跳过网络请求。
+    let cached = request
+        .cache_path
+        .and_then(|path| read_cache(path, endpoint));
+    if let Some(list) = &cached {
+        let age = request.now_unix.saturating_sub(list.fetched_at);
+        if is_fresh(age) {
+            let models = build_models(&list.models, request.provider_id, request.base_url, source);
+            if !models.is_empty() {
+                logs.push(format!(
+                    "using fresh cache for `{}` ({age}s old, {} models); skipped fetch",
+                    request.provider_id,
+                    models.len()
+                ));
+                return Ok(PreparedCatalog {
+                    manifest: build_manifest(request.provider_id, models),
+                    logs,
+                });
+            }
+        }
+    }
+
+    // 第三步：拉取 + 解析；两类失败共用同一条降级路径。
     let attempt = fetch(endpoint, request.api_key, REQUEST_TIMEOUT)
         .map_err(|error| format!("{endpoint} fetch failed ({error})"))
         .and_then(|body| {
@@ -498,12 +535,12 @@ pub fn resolve(request: &CatalogRequest<'_>, fetch: &FetchFn) -> Result<Prepared
 
     let models = match attempt {
         Ok(entries) => {
-            // 第三步（成功）：映射成完整模型；过滤后为空则不声明（也不污染缓存）。
+            // 第四步（成功）：映射成完整模型；过滤后为空则不声明（也不污染缓存）。
             let models = build_models(&entries, request.provider_id, request.base_url, source);
             if models.is_empty() {
                 return Err(format!("{endpoint} returned no usable chat models"));
             }
-            // 第四步：尽力更新缓存；写缓存失败只记一行诊断，不影响本次声明。
+            // 第五步：尽力更新缓存；写缓存失败只记一行诊断，不影响本次声明。
             if let Some(path) = request.cache_path {
                 if let Err(error) = write_cache(path, endpoint, request.now_unix, &entries) {
                     logs.push(format!("{error}; declaration continues"));
@@ -517,10 +554,7 @@ pub fn resolve(request: &CatalogRequest<'_>, fetch: &FetchFn) -> Result<Prepared
             models
         }
         Err(reason) => {
-            // 第五步（降级）：回落磁盘缓存；命中不设 TTL，日志里带缓存年龄。
-            let cached = request
-                .cache_path
-                .and_then(|path| read_cache(path, endpoint));
+            // 第六步（降级）：回落磁盘缓存（含已过 TTL 的陈旧缓存），日志里带缓存年龄。
             let Some(list) = cached else {
                 return Err(format!("{reason}; no cache"));
             };
@@ -974,8 +1008,8 @@ mod tests {
         let path = cache_file(&dir);
         assert_eq!(
             path,
-            dir.join(".cache").join("opencode-catalog.json"),
-            "cache must live under <agent_dir>/.cache"
+            dir.join("cache").join("opencode-catalog.json"),
+            "cache must live under <agent_dir>/cache"
         );
         let go_entries = vec![go_chat("m1")];
         let console_entries = vec![go_chat("m2")];
@@ -1149,12 +1183,104 @@ mod tests {
     }
 
     #[test]
+    fn resolve_uses_a_fresh_cache_and_skips_the_network_request() {
+        let dir = temp_dir("resolve-fresh");
+        let path = cache_file(&dir);
+        let seeded_at = 5_000;
+        write_cache(&path, GO_MODELS_ENDPOINT, seeded_at, &[go_chat("cached")])
+            .expect("seed cache");
+        let calls = RecordedCalls::default();
+        let fetch = recording_fetch(Ok(response_with(vec![go_chat("live")])), calls.clone());
+        // 年龄 = TTL - 1：仍属新鲜，应直接命中缓存。
+        let request = CatalogRequest {
+            provider_id: "opencode-go",
+            base_url: "https://opencode.ai/inference/go/openai/v1",
+            api_key: None,
+            cache_path: Some(&path),
+            now_unix: seeded_at + CACHE_TTL_SECS - 1,
+        };
+
+        let prepared = resolve(&request, &fetch).expect("fresh cache must resolve");
+        assert_eq!(
+            ids(prepared.manifest["providers"][0]["models"]
+                .as_array()
+                .unwrap()),
+            vec!["cached"]
+        );
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "fresh cache must not hit the network"
+        );
+        let line = prepared
+            .logs
+            .iter()
+            .find(|line| line.contains("using fresh cache"))
+            .expect("fresh cache hit must be logged");
+        assert!(line.contains("86399s old"), "age missing: {line}");
+        assert!(
+            line.contains("skipped fetch"),
+            "skip must be logged: {line}"
+        );
+        // 未重新拉取，缓存时间戳保持原值。
+        assert_eq!(
+            read_cache(&path, GO_MODELS_ENDPOINT).unwrap().fetched_at,
+            seeded_at
+        );
+    }
+
+    #[test]
+    fn resolve_refetches_once_the_cache_reaches_the_ttl_boundary() {
+        let dir = temp_dir("resolve-ttl-edge");
+        let path = cache_file(&dir);
+        let seeded_at = 5_000;
+        write_cache(&path, GO_MODELS_ENDPOINT, seeded_at, &[go_chat("cached")])
+            .expect("seed cache");
+        let calls = RecordedCalls::default();
+        let fetch = recording_fetch(Ok(response_with(vec![go_chat("live")])), calls.clone());
+        // 年龄恰好等于 TTL：不再算新鲜，必须重新拉取。
+        let request = CatalogRequest {
+            provider_id: "opencode-go",
+            base_url: "https://opencode.ai/inference/go/openai/v1",
+            api_key: None,
+            cache_path: Some(&path),
+            now_unix: seeded_at + CACHE_TTL_SECS,
+        };
+
+        let prepared = resolve(&request, &fetch).expect("expired cache must refetch");
+        assert_eq!(
+            ids(prepared.manifest["providers"][0]["models"]
+                .as_array()
+                .unwrap()),
+            vec!["live"]
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1, "ttl boundary must fetch");
+        assert!(prepared
+            .logs
+            .iter()
+            .any(|line| line.contains("declared 1 models")));
+        assert_eq!(
+            read_cache(&path, GO_MODELS_ENDPOINT).unwrap().fetched_at,
+            seeded_at + CACHE_TTL_SECS
+        );
+    }
+
+    #[test]
+    fn is_fresh_only_accepts_ages_below_the_ttl() {
+        assert!(is_fresh(0));
+        assert!(is_fresh(CACHE_TTL_SECS - 1));
+        assert!(!is_fresh(CACHE_TTL_SECS));
+        assert!(!is_fresh(CACHE_TTL_SECS + 1));
+    }
+
+    #[test]
     fn resolve_falls_back_to_cache_on_transport_or_parse_errors_with_age() {
         let dir = temp_dir("resolve-fallback");
         let path = cache_file(&dir);
-        // 先写入一份 60 秒前的缓存。
-        write_cache(&path, GO_MODELS_ENDPOINT, 1_000, &[go_chat("cached")]).expect("seed cache");
-        let now = 1_060;
+        // 先写入一份超过 TTL（1 天）的陈旧缓存，确保会先尝试拉取。
+        let fetched_at = 1_000;
+        write_cache(&path, GO_MODELS_ENDPOINT, fetched_at, &[go_chat("cached")])
+            .expect("seed cache");
+        let now = fetched_at + CACHE_TTL_SECS + 60;
 
         // 场景 1：超时 / 传输错误。
         let fetch =
@@ -1178,7 +1304,7 @@ mod tests {
             .iter()
             .find(|line| line.contains("using cache"))
             .expect("cache hit must be logged");
-        assert!(hit_line.contains("60s old"), "age missing: {hit_line}");
+        assert!(hit_line.contains("86460s old"), "age missing: {hit_line}");
         assert!(hit_line.contains("transport error (timed out)"));
 
         // 场景 2：200 但非法 JSON。
