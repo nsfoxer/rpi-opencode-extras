@@ -16,7 +16,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # 只把能稳定分配到 runner 的平台放进门禁。
+        # macOS 单独跑在 rpi-opencode-extras-macos.yml（信息性，不阻塞发布）：
+        # 实测 macOS runner 多次 15 分钟没被分配，job 结论是 `cancelled` 而不是
+        # `failure`，而 `continue-on-error` 只吸收 `failure`、挡不住 `cancelled`，
+        # 留在门禁里会把 release.yml 的 build/publish 全部 skip 掉。
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -45,7 +50,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # 同 checks：macOS 冒烟在 rpi-opencode-extras-macos.yml 里，不阻塞发布。
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
